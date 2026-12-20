@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=UpaAOD
+Comment=Cozy virtual pet for Denial and its always-on display
+Exec=upaaod
+Icon=org.denialwm.UpaAOD
+Terminal=false
+Categories=Game;Amusement;
+StartupWMClass=org.denialwm.UpaAOD

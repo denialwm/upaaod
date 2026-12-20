@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UpaAOD</string>
+    <string name="widget_name">UpaAOD Pet Window</string>
+    <string name="widget_description">Glanceable window into your cozy pixel pet room. Tap to visit and play.</string>
+</resources>

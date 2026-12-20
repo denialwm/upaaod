@@ -1,0 +1,22 @@
+[package]
+name = "upaaod"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Pure std + native Wayland client: tiny background footprint for the AOD
+# daemon and instant startup for the interactive fullscreen app.
+# Also builds as an Android JNI cdylib with zero external crates.
+[lib]
+name = "upaaod"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[workspace]

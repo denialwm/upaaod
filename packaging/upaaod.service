@@ -1,0 +1,17 @@
+[Unit]
+Description=UpaAOD: virtual pet service for Denial's always-on display
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# For user-local installs (e.g. ~/.local/bin/upaaod), add a drop-in override
+# (`systemctl --user edit upaaod.service`) setting ExecStart=%h/.local/bin/upaaod --daemon
+ExecStart=/usr/bin/upaaod --daemon
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+TimeoutStopSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=graphical-session.target

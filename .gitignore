@@ -1,0 +1,22 @@
+# Rust build artifacts
+/target/
+
+# Python build helper bytecode
+tools/__pycache__/
+*.pyc
+
+# Android build outputs & signing secrets
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+*.p12
+
+# Local state / editor / OS junk
+*.tmp
+*.bak
+*.corrupt
+.DS_Store
+Thumbs.db
