@@ -1,0 +1,228 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+
+      - name: Run Rust unit tests
+        run: cargo test --locked -p upaaod --all-targets
+
+      - name: Run Clippy (host)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run Clippy (Android target)
+        run: cargo clippy --locked --lib --target aarch64-linux-android -- -D warnings
+
+      - name: Validate Android manifest and build script
+        run: |
+          bash -n android/build.sh
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('android/AndroidManifest.xml')"
+
+  build-linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            cross_pkg: ""
+            linker_env: ""
+            linker_bin: ""
+            expected_elf: "x86-64"
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+            cross_pkg: gcc-aarch64-linux-gnu
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+            linker_bin: aarch64-linux-gnu-gcc
+            expected_elf: "ARM aarch64"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust target (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compiler
+        if: matrix.cross_pkg != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.cross_pkg }}
+
+      - name: Build release binaries (${{ matrix.arch }})
+        run: |
+          if [ -n "${{ matrix.linker_env }}" ]; then
+            export "${{ matrix.linker_env }}=${{ matrix.linker_bin }}"
+          fi
+          cargo build --release --locked -p upaaod --bins --target ${{ matrix.target }}
+
+      - name: Verify binaries & smoke test
+        run: |
+          BIN_DIR="target/${{ matrix.target }}/release"
+          file "$BIN_DIR/upaaod" "$BIN_DIR/upaaod-relay"
+          file "$BIN_DIR/upaaod" | grep -q "${{ matrix.expected_elf }}"
+          file "$BIN_DIR/upaaod-relay" | grep -q "${{ matrix.expected_elf }}"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            "$BIN_DIR/upaaod" --screenshot /tmp/ci-app.png
+            "$BIN_DIR/upaaod" --aod --screenshot /tmp/ci-aod.png
+            file /tmp/ci-app.png /tmp/ci-aod.png
+            rm -f /tmp/ci-app.png /tmp/ci-aod.png
+          fi
+
+      - name: Package release archive
+        run: |
+          BIN_DIR="target/${{ matrix.target }}/release"
+          STAGE="dist/upaaod-linux-${{ matrix.arch }}"
+          mkdir -p "$STAGE/packaging"
+          cp "$BIN_DIR/upaaod" "$BIN_DIR/upaaod-relay" "$STAGE/"
+          cp org.denialwm.UpaAOD.desktop org.denialwm.UpaAOD.png README.md LICENSE "$STAGE/"
+          cp packaging/upaaod.service "$STAGE/packaging/"
+          tar -C dist -czf "dist/upaaod-linux-${{ matrix.arch }}.tar.gz" "upaaod-linux-${{ matrix.arch }}"
+          ls -lh "dist/upaaod-linux-${{ matrix.arch }}.tar.gz"
+
+      - name: Upload Linux ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: upaaod-linux-${{ matrix.arch }}
+          path: dist/upaaod-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  build-android:
+    name: Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK 35, build-tools, and NDK
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          MISSING=()
+          if [ ! -f "$SDK/platforms/android-35/android.jar" ]; then
+            MISSING+=("platforms;android-35")
+          fi
+          if [ ! -d "$SDK/build-tools/35.0.0" ] && ! find "$SDK/build-tools" -maxdepth 1 -type d -name '35.*' 2>/dev/null | grep -q .; then
+            MISSING+=("build-tools;35.0.0")
+          fi
+          if ! find "$SDK/ndk" -maxdepth 6 -name 'aarch64-linux-android26-clang' 2>/dev/null | grep -q .; then
+            MISSING+=("ndk;27.2.12479018")
+          fi
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK components: ${MISSING[*]}"
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "${MISSING[@]}"
+          else
+            echo "All required Android SDK/NDK components are preinstalled."
+          fi
+
+      - name: Build Android APK
+        env:
+          UPAAOD_KEYSTORE_BASE64: ${{ secrets.UPAAOD_KEYSTORE_BASE64 }}
+          UPAAOD_KEY_ALIAS: ${{ secrets.UPAAOD_KEY_ALIAS }}
+          UPAAOD_KEYSTORE_PASS: ${{ secrets.UPAAOD_KEYSTORE_PASS }}
+          UPAAOD_KEY_PASS: ${{ secrets.UPAAOD_KEY_PASS }}
+        run: |
+          mkdir -p dist
+          if [ -n "$UPAAOD_KEYSTORE_BASE64" ] && [ -n "$UPAAOD_KEY_ALIAS" ] && [ -n "$UPAAOD_KEYSTORE_PASS" ] && [ -n "$UPAAOD_KEY_PASS" ]; then
+            echo "Release signing secrets detected — building release-signed APK."
+            KS_FILE="$RUNNER_TEMP/upaaod-release.keystore"
+            printf '%s' "$UPAAOD_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            UPAAOD_KEYSTORE="$KS_FILE" \
+              APK_OUT="$PWD/dist/upaaod-android.apk" \
+              ./android/build.sh --release
+          else
+            echo "Release signing secrets not configured — building debug-signed APK."
+            APK_OUT="$PWD/dist/upaaod-android-debug.apk" \
+              ./android/build.sh
+          fi
+
+      - name: Verify 16 KB ELF page alignment
+        run: |
+          readelf -lW target/aarch64-linux-android/release/libupaaod.so | awk '$1 == "LOAD" { print; if ($NF != "0x4000" && $NF != "0x10000") { print "ERROR: LOAD segment not 16 KB aligned: " $0 > "/dev/stderr"; exit 1 } found=1 } END { if (!found) exit 1 }'
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upaaod-release.keystore"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: upaaod-android
+          path: dist/upaaod-android*.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, build-linux, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" release-assets/* \
+            --title "UpaAOD $TAG" \
+            --generate-notes
